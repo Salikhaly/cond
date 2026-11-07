@@ -100,6 +100,7 @@ const finance=require('../services/tradeFinanceService');
 router.get('/expense-articles',wrap(req=>require('../services/expenseArticleService').list(req.user)));
 router.post('/expense-articles',wrap(req=>require('../services/expenseArticleService').save(req.user,null,req.body)));
 router.patch('/expense-articles/:id',wrap(req=>require('../services/expenseArticleService').save(req.user,req.params.id,req.body)));
+router.get('/monthly-local-import',wrap(req=>require('../services/monthlyLocalImport').read(req.user,req.query)));
 router.get('/native-import',wrap(async req=>{await require('../services/authorityService').owner(req.user);const row=await require('../models/sync').State.findByPk(require('../services/workbookNativeImport').marker);return row?.value||null;}));
 
 router.get('/money',wrap(req=>require('../services/moneyService').read(req.user)));
