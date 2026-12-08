@@ -1,0 +1,9 @@
+require('dotenv').config();const fs=require('fs'),path=require('path'),assert=require('assert/strict');const read=n=>JSON.parse(fs.readFileSync(path.resolve('../../deploy/backups/'+n),'utf8'));delete process.env.DATABASE_URL;Object.assign(process.env,{DB_NAME:read('monthly-local-runtime.json').database,LOCAL_DEMO:'true',PUBLIC_DEMO:'false'});
+const db=require('../src/database/sequelize'),M=require('../src/models/operations'),L=require('../src/models/models'),{plan,normalize}=require('../src/services/monthlyCatalogPlan');
+async function test(){require('../src/services/monthlyLocalImport').localOnly();const items=plan(['09','10'].map(m=>read('monthly-import-2026-'+m+'.json'))),products=await L.Product.findAll(),packs=await M.ProductPack.findAll();assert.equal(items.length,57);
+ for(const item of items){const p=products.find(p=>normalize(p.name)===normalize(item.name));assert.ok(p,item.name);for(const kg of item.packs)assert.ok(packs.some(x=>x.productId===p.id&&Number(x.capacityKg)===kg),item.name+' '+kg);assert.ok(await M.LegacyLink.findByPk('monthly-catalog-source:'+p.id));}
+ for(const name of ['Еркебулан','Сания','Елнур','Дастан'])assert.ok(!items.some(i=>normalize(i.name)===normalize(name)));
+ assert.equal(await M.Production.count(),0);assert.equal(await M.Receipt.count(),0);assert.equal(await M.Recipe.count({where:{active:true}}),3);assert.equal(packs.every(p=>Number(p.filmQtyM)===0),true);
+ const again=plan(['09','10','09','10'].map(m=>read('monthly-import-2026-'+m+'.json')));assert.deepEqual(again.map(i=>[i.name,i.packs]),items.map(i=>[i.name,i.packs]));console.log('PASS: all 57 source catalog entries and weights mapped; no employee names, invented recipes, stock or duplicate variants.');
+}
+test().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>db.close());

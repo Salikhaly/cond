@@ -215,7 +215,7 @@ export default function Returns({
   onNavigate
 }) {
   const admin = user.role === 'super_admin',canCash=admin&&data.permissions?.cash!==false,
-    online = !data._offline && navigator.onLine && !data.sync?.readOnly;
+    online = navigator.onLine && !data.sync?.readOnly;
   const initial = {
     exchange: false,
     orderId: '',
@@ -283,7 +283,7 @@ export default function Returns({
           });
           setExchangeState(false);
           setTarget(null);
-        }}>Открыть выбранную накладную</button></div></div>}{!online && <p className="op-plan-context">Запрос можно сохранить на телефоне и отправить при связи. Приём, списание и денежный расчёт подтверждаются с подключением к серверу.</p>}
+        }}>Открыть выбранную накладную</button></div></div>}{!online && <p className="op-plan-context">Для отправки запроса подключитесь к интернету.</p>}
  {adding && <ReturnRequest data={data} form={form} setForm={setForm} exchange={exchange} setExchange={setExchange} busy={busy} stored={stored} onClose={() => setAdding(false)} onSend={() => run(async () => {
       const lines = Object.entries(form.quantities).filter(([, kg]) => Number(kg) > 0).map(([id, kg]) => ({
         productId: Number(id),

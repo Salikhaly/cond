@@ -50,3 +50,9 @@
 
 .op-app .ux-pack-choices button{flex:1 1 100px;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .op-app .ux-pack-choices button small{display:block;font-size:11px;line-height:1.35;margin-top:3px;color:inherit}
+
+html body .op-app .cond-article-picker button.ghost.op-wide-action[type="button"],html body .op-app .cond-article-picker button.ghost.op-wide-action[type="button"]:hover,html body .op-app .cond-article-picker button.ghost.op-wide-action[type="button"]:active,html body .op-app .cond-article-picker button.ghost.op-wide-action[type="button"]:focus-visible{color:#fff!important;-webkit-text-fill-color:#fff!important}
+
+/* cond: карточки магазинов (кнопки переносятся) + крупные иконки статей */
+html body .op-app .suite-shop-actions{flex-wrap:wrap;max-width:100%;box-sizing:border-box}html body .op-app .suite-shop-actions>button{flex:1 1 104px;min-width:0;max-width:100%;box-sizing:border-box;white-space:normal;overflow-wrap:anywhere;line-height:1.2}html body .op-app .suite-shop-actions>.suite-call{flex:0 0 auto}html body .op-app .suite-shop{min-width:0;overflow:hidden}
+html body .op-app .cond-icon-options{display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:12px}html body .op-app .cond-icon-options button{width:100%;height:72px;min-height:72px;padding:0;display:flex;align-items:center;justify-content:center;border:2px solid #cfdcd2;border-radius:16px;background:#fff;color:#2f4a3a}html body .op-app .cond-icon-options button svg{width:36px!important;height:36px!important;min-width:36px;stroke-width:1.9}html body .op-app .cond-icon-options button.selected{border-color:#117a56;background:#e3f3ea;color:#0d5c41;box-shadow:inset 0 0 0 1px #117a56}

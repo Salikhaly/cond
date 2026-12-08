@@ -82,11 +82,18 @@ export default function Workspace() {
     const [intent, setIntent] = useState(null);
     const [online, setOnline] = useState(navigator.onLine);
     const mainRef = useRef(null);
-    const authEpoch = useRef(0),loadSequence=useRef(0);
+    const authEpoch = useRef(0),loadSequence=useRef(0),loadRequest=useRef(null);
     const running = useRef(false);
     const mounted = useRef(true);
-    const load = useCallback(async () => { const epoch = authEpoch.current,sequence=++loadSequence.current; const d = await api('/dashboard'); if (mounted.current && epoch === authEpoch.current&&sequence===loadSequence.current) setData(d); }, []);
-    const login = useCallback(u => { setProfileOpen(false);setSearchOpen(false);const link=notificationLink(window.location.search,u.role);setOrderOutlet('');authEpoch.current++; setUser(u); setData(null); setTab(link?.section||tabs[u.role]?.[0][0] || 'overview');setIntent(link?.intent||null);setNotice(null); }, []);
+    const load = useCallback(() => {
+        const epoch=authEpoch.current,existing=loadRequest.current;
+        if(existing?.epoch===epoch)return existing.promise;
+        const sequence=++loadSequence.current;
+        const promise=api('/dashboard').then(d=>{if(mounted.current&&epoch===authEpoch.current&&sequence===loadSequence.current){setData(d);setNotice(current=>current?.network?null:current);}return d;});
+        const entry={epoch,promise};loadRequest.current=entry;
+        return promise.finally(()=>{if(loadRequest.current===entry)loadRequest.current=null;});
+    }, []);
+    const login = useCallback(u => { localStorage.setItem('cond-owner',String(u.id));setProfileOpen(false);setSearchOpen(false);const link=notificationLink(window.location.search,u.role);setOrderOutlet('');authEpoch.current++; setUser(u); setData(null); setTab(link?.section||tabs[u.role]?.[0][0] || 'overview');setIntent(link?.intent||null);setNotice(null); }, []);
     useEffect(() => { const update = () => setOnline(navigator.onLine); window.addEventListener('online', update); window.addEventListener('offline', update); return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update); }; }, []);
     useEffect(() => {
         mounted.current = true;
@@ -100,8 +107,8 @@ export default function Workspace() {
     }, []);
     useEffect(() => {
         if (!user) return;
-        load().catch(e => setNotice({ error: true, text: e.message }));
-        const timer = setInterval(() => { if (!running.current) load().catch(() => {}); }, 20000);
+        load().catch(e => setNotice({ error: true, text: e.message, network: Boolean(e.network) }));
+        const timer = setInterval(() => { if (!running.current) load().catch(() => {}); }, 60000);
         const wake = () => { if (document.visibilityState === 'visible' && !running.current) load().catch(() => {}); };
         document.addEventListener('visibilitychange', wake);
         return () => { clearInterval(timer); document.removeEventListener('visibilitychange', wake); };
@@ -115,16 +122,17 @@ export default function Workspace() {
 
         if (running.current) return;
         running.current = true; setBusy(true); setNotice(null);
-        try { await action(); await load(); if ((await queued()).length) setNotice({ text: 'Сохранено на телефоне. Ожидает отправки и проверки сервером.' }); else if (success) setNotice({ text: success }); }
-        catch (e) { setNotice({ error: true, text: e.message }); }
+        try { await action(); await load(); if ((await queued()).length) setNotice({ error:true, text: 'Остались записи из старой версии. Перенесите их в блоке выше.' }); else if (success) setNotice({ text: success }); }
+        catch (e) { setNotice({ error: true, text: e.message, network: Boolean(e.network) }); }
         finally { running.current = false; setBusy(false); }
     }
     async function logout() {
-        if ((await queued()).length) { setNotice({ error: true, text: 'Сначала отправьте записи с телефона. Они видны в очереди над формами.' }); return; }
+        if ((await queued()).length) { setNotice({ error: true, text: 'Сначала перенесите записи старой версии в блоке над формами.' }); return; }
         try { await request('/auth/logout', {}); authEpoch.current++; localStorage.removeItem('token'); localStorage.removeItem('cond-owner'); setUser(null); setData(null); }
         catch (e) { setNotice({ error: true, text: e.message }); }
     }
     if (starting) return <div className="op-loading">Загружаем рабочее место…</div>;
+    if(!online)return <div className="op-login"><section className="op-login-card" role="alert"><h1>Нужен интернет</h1><p>COND загружает остатки и сохраняет документы через сервер. Подключитесь к интернету и вернитесь в приложение.</p></section></div>;
     if(accountLink)return <div className="op-login"><section className="op-login-card"><AccountRecovery onReturn={()=>setAccountLink(false)}/></section></div>;
     if (!user) return <Login onLogin={login} />;
     const permissions=data?.permissions||user.authority?.permissions||{};
@@ -134,14 +142,14 @@ export default function Workspace() {
     const current = nav.find(t => t[0] === allowedTab) || nav[0];
     const primary = user.role === 'super_admin' ? ['overview','orders','production','finance'].flatMap(key=>nav.filter(([id])=>id===key&&(id!=='finance'||data?.isOwner||user.authority?.owner))) : nav;
     const secondary = nav.filter(([id]) => !primary.some(([main]) => main === id));
-    const selectTab = (id, action = null) => { if(id==='money'){id='finance';action={kind:'money'};} if(id==='finance'&&action?.kind==='expenses')id='expenses';if(id==='materials'&&action?.kind==='counts')id='inventory'; mainRef.current?.scrollTo({top:0});setIntent(action); setTab(id); setNotice(null); setMore(false);setProfileOpen(false);setSearchOpen(false);if(!running.current)load().catch(e=>setNotice({error:true,text:e.message})); };
+    const selectTab = (id, action = null) => { if(id==='money'){id='finance';action={kind:'money'};} if(id==='finance'&&action?.kind==='expenses')id='expenses';if(id==='materials'&&action?.kind==='counts')id='inventory'; mainRef.current?.scrollTo({top:0});setIntent(action); setTab(id); setNotice(null); setMore(false);setProfileOpen(false);setSearchOpen(false);if(!running.current)load().catch(e=>setNotice({error:true,text:e.message,network:Boolean(e.network)})); };
     return <div className={'op-app studio-app op-role-' + user.role+' suite-section-'+allowedTab}><ActionSearch open={searchOpen} onClose={()=>setSearchOpen(false)} nav={nav} data={data||{}} onNavigate={selectTab}/>
         <aside className="op-sidebar"><Brand/><span className="op-side-caption">УПРАВЛЕНИЕ ПРОИЗВОДСТВОМ</span><nav className="op-desktopnav" aria-label="Разделы">{nav.map(([id, icon, label]) => <button key={id} data-section={id} aria-current={allowedTab === id ? 'page' : undefined} className={allowedTab === id ? 'active' : ''} onClick={() => selectTab(id)}><span aria-hidden="true"><Icon name={id}/></span>{label}{id === 'orders' && data?.orders?.some(o => o.status === 'submitted') && <i />}</button>)}</nav>
 <nav className="op-mobilenav" aria-label="Разделы на телефоне">{primary.map(([id, icon, label]) => <button key={id} data-section={id} aria-current={allowedTab === id ? 'page' : undefined} className={allowedTab === id ? 'active' : ''} onClick={() => selectTab(id)}><span aria-hidden="true"><Icon name={id}/></span>{id === 'materials' ? 'Приходы' : id === 'finance' ? 'Деньги' : id==='overview'?'Главная':label}</button>)}{secondary.length > 0 && <button aria-expanded={more} className={secondary.some(([id]) => id === allowedTab) ? 'active' : ''} onClick={() => setMore(v => !v)}><span aria-hidden="true"><Icon name="more"/></span>Ещё</button>}</nav>
 {more && <div className="op-more-menu">{secondary.map(([id, icon, label]) => <button key={id} onClick={() => selectTab(id)}><Icon name={id}/> {label}</button>)}</div>}<div className="op-side-bottom"><span className="op-local-dot" />Рабочая система<p>Сырьё → производство → отгрузка</p></div></aside>
         <div className="op-main" ref={mainRef}><header className="op-topbar"><div><span className="op-breadcrumb">Рабочее место /</span><h1><span className={'suite-section-icon section-'+allowedTab}><Icon name={allowedTab}/></span>{allowedTab==='overview'?'COND':current?.[2]}</h1></div><div className="studio-header-actions">{['finance','payroll','materials','suppliers','shops','catalog','expenses','inventory','recipes'].includes(allowedTab)&&<ExportActions compact title={current?.[2]||'Отчёт'}/>}<NotificationCenter data={data||{}} user={user} onNavigate={selectTab} onNotice={setNotice}/><button className="studio-header-search" aria-label="Поиск действий" disabled={!data} onClick={()=>{setSearchOpen(true);setProfileOpen(false);setMore(false);}}><Icon name="search"/></button><div className="cond-profile-wrap"><button className="cond-profile-button" aria-label="Профиль" aria-expanded={profileOpen} onClick={()=>setProfileOpen(v=>!v)}>{user.name?.slice(0,1)}</button>{profileOpen&&<div className="cond-profile-menu"><strong>{user.name}</strong><small>{user.role==='super_admin'&&user.authority?.owner?'Владелец бизнеса':roles[user.role]}</small><button onClick={logout}>Выйти из аккаунта</button><button className="cond-profile-close" onClick={()=>{setProfileOpen(false);setSearchOpen(true);}}>Поиск по приложению</button><button className="cond-profile-close" onClick={()=>setProfileOpen(false)}>Закрыть</button></div>}</div></div></header>
-            <main className="op-content" id="main-content"><PhoneQueue refresh={load} /><Connection user={user} run={run} busy={busy} offline={Boolean(data?._offline)} />{data?._offline && <div className="op-alert" role="status">Без сети · данные на {new Date(data._savedAt).toLocaleString("ru-RU")}.</div>}{!online&&!data?._offline && <div className="op-alert error" role="alert">Нет сети. Записи сохранятся и отправятся позже.</div>}{notice && <div className={'op-alert ' + (notice.error ? 'error' : 'success')} role={notice.error ? 'alert' : 'status'}>{notice.text}<button className="ghost" aria-label="Закрыть уведомление" onClick={() => setNotice(null)}>×</button></div>}
-                {!data ? <div className="op-card">Загружаем данные… <button className="secondary" onClick={() => run(async () => {}, '')}>Повторить</button></div> : <>
+            <main className="op-content" id="main-content"><PhoneQueue refresh={load} /><Connection user={user} run={run} busy={busy} />{notice && <div className={'op-alert ' + (notice.error ? 'error' : 'success')} role={notice.error ? 'alert' : 'status'}>{notice.text}<button className="ghost" aria-label="Закрыть уведомление" onClick={() => setNotice(null)}>×</button></div>}
+                {!data ? <div className="op-card" role={notice?.error?'alert':'status'}>{notice?.error ? notice.text : 'Загружаем данные…'} <button className="secondary" disabled={busy} onClick={() => run(load, '')}>Повторить</button></div> : <>
                     
                     {allowedTab==='directory'&&<ExpenseDirectory data={data} run={run} busy={busy||Boolean(data?.sync?.readOnly)}/>}
                     {allowedTab==='expenses'&&<Expenses onNavigate={selectTab} initialAction={intent} data={data} run={run} busy={busy||Boolean(data?.sync?.readOnly)}/>}
@@ -153,7 +161,7 @@ export default function Workspace() {
                     {allowedTab === 'recipes' && <Recipes initialAction={intent} onNavigate={selectTab} data={data} run={run} busy={busy || Boolean(data?.sync?.readOnly)} />}
                     {allowedTab === 'production' && <Production onNavigate={selectTab} data={data} user={user} run={run} initialAction={intent} busy={busy || Boolean(data?.sync?.readOnly)} />}
                     {allowedTab === 'orders' && <Orders onNavigate={selectTab} onReturn={id=>selectTab('returns',{kind:'return',orderId:id})} initialAction={intent} data={data} user={user} run={run} busy={busy || Boolean(data?.sync?.readOnly)} initialOutlet={orderOutlet} onShops={()=>selectTab('shops')} />}
-                    {allowedTab==='shops'&&<Customers initialAction={intent} data={data} user={user} run={run} busy={busy || Boolean(data?.sync?.readOnly)} onOrder={id=>{setOrderOutlet(id);selectTab('orders')}}/>}
+                    {allowedTab==='shops'&&<Customers initialAction={intent} data={data} user={user} run={run} busy={busy} readOnly={Boolean(data?.sync?.readOnly)} onOrder={id=>{setOrderOutlet(id);selectTab('orders')}}/>}
                     {allowedTab==='catalog'&&<ProductCatalog onNavigate={selectTab} onProduce={id=>selectTab('production',{kind:'record-production',productId:id})} initialAction={intent} data={data} run={run} busy={busy || Boolean(data?.sync?.readOnly)}/>}
                     {allowedTab==='returns'&&<Returns onNavigate={selectTab} initialAction={intent} data={data} user={user} run={run} busy={busy||Boolean(data?.sync?.readOnly)}/>}
                     {allowedTab === 'payroll' && <Payroll initialAction={intent} onNavigate={selectTab} data={data} user={user} run={run} busy={busy || Boolean(data?.sync?.readOnly)} />}

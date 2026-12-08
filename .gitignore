@@ -6,3 +6,5 @@ deploy/backups/
 .vercel
 .env*
 /public/
+cond-*.patch 
+cond-ui-fixes.css 

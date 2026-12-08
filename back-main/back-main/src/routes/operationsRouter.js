@@ -92,7 +92,8 @@ router.get('/dashboard', wrap(async req => {
     return data;
 }));
 router.use((req, res, next) => {
-    if (sync.cloud() && !['GET', 'HEAD'].includes(req.method)) return res.status(409).json({message: 'Это облачная копия. Изменения вносите на локальном сервере, затем отправьте обновление.'});
+    const cloudPriceWrite=req.method==='POST'&&['/client-prices','/client-prices/bulk'].includes(req.path);
+    if (sync.cloud() && !['GET', 'HEAD'].includes(req.method) && !cloudPriceWrite) return res.status(409).json({message: 'Это облачная копия. Изменения вносите на локальном сервере, затем отправьте обновление.'});
     next();
 });
 const financialWrite=fn=>(req,res,next)=>{if(!req.headers['x-operation-id'])return next(ApiError.badRequest('Для денежной операции нужен постоянный номер подтверждения'));return wrap(fn)(req,res,next);};
@@ -114,8 +115,9 @@ router.get('/authority',wrap(req=>require('../services/authorityService').list(r
 router.post('/authority',wrap(req=>require('../services/authorityService').create(req.user,req.body)));
 router.patch('/authority/:id',wrap(req=>require('../services/authorityService').set(req.user,req.params.id,req.body)));
 router.get('/trade-finance',wrap(req=>sync.cloud()?sync.tradeFinance(req.user):finance.visible(req.user)));
-router.get('/client-prices',wrap(async req=>{if(req.user.role!=='super_admin')throw ApiError.forbiddenRequest();return sync.cloud()?(await sync.dashboard(req.user)).clientPrices||[]:finance.prices(req.user);}));
-router.post('/client-prices',wrap(req=>finance.price(req.user,req.body)));
+router.get('/client-prices',wrap(req=>sync.cloud()?sync.clientPrices(req.user):finance.prices(req.user)));
+router.post('/client-prices',wrap(req=>sync.cloud()?sync.price(req.user,req.body):finance.price(req.user,req.body)));
+router.post('/client-prices/bulk',wrap(req=>sync.cloud()?sync.bulkPrice(req.user,req.body):finance.bulkPrice(req.user,req.body)));
 router.post('/suppliers',wrap(req=>finance.supplier(req.user,req.body)));
 const supplierPrices=require('../services/supplierPriceService');
 const clientBonuses=require('../services/clientBonusService');

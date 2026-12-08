@@ -91,6 +91,7 @@ async function ensure() {
                     productId: product.id,
                     packId: pack.id,
                     price: number(Number(old.price) * capacity),
+                    priceUnit: 'pack',
                     startsOn: old.startsOn,
                     actorId: old.actorId,
                     actorName: old.actorName,

@@ -51,6 +51,14 @@ if ($Phone -and (Test-Ready 'http://127.0.0.1:9000/')) {
 }
 if (!(Test-Ready 'http://127.0.0.1:9000/')) {
     if ($Phone) { $env:WEB_HOST = '0.0.0.0' } else { $env:WEB_HOST = '127.0.0.1' }
+    $dbNameLine = Get-Content -LiteralPath (Join-Path $backendPath '.env') | Where-Object { $_ -match '^DB_NAME=' } | Select-Object -First 1
+    if ($dbNameLine) {
+        $dbName = $dbNameLine.Substring(8)
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($dbName)) } finally { $sha.Dispose() }
+        $suffix = -join ($hash[0..5] | ForEach-Object { $_.ToString('x2') })
+        $env:COND_SESSION_COOKIE = 'cond_refresh_' + $suffix
+    }
     $webProcess = Start-Process -FilePath $nodePath -ArgumentList @('scripts/local-web.js') -WorkingDirectory $frontendPath -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logPath 'web.log') -RedirectStandardError (Join-Path $logPath 'web-error.log') -PassThru
     $webProcess.Id | Set-Content -LiteralPath (Join-Path $logPath 'web.pid')
 }

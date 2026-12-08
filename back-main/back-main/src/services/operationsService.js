@@ -30,20 +30,23 @@ const staff = user => { if (!['super_admin', 'employee'].includes(user.role)) th
 
 async function catalog(user) {
     const products = await Product.findAll({ where: { is_active: true }, order: [['name', 'ASC']] });
-    // Initialize only missing balances; existing production balances are never overwritten.
-    for (const p of products) await M.Stock.findOrCreate({ where: { productId: p.id }, defaults: { kg: Number(p.weightTotal) } });
-    const stocks = await M.Stock.findAll();
-    const displays=await M.ProductDisplay.findAll({attributes:['productId','description','photoVersion','catalogGroup','sortOrder','catalogVisible',[literal("length(COALESCE(photo,'')) > 0"),'hasPhoto']],raw:true});
-    const stockCounts=await M.StockCount.findAll({where:{status:'posted'},attributes:['lines']});
-    const sellingPrices=await M.SellingPrice.findAll();
-    const variants=await M.PackagingVariant.findAll();
-    const packs=await M.ProductPack.findAll({where:{active:true},order:[['capacityKg','ASC']]});
-    const packStocks=await M.PackStock.findAll();
-    const packagingMaterials=await M.Material.findAll();
-    const catalogRecipes=await M.Recipe.findAll({where:{active:true}});
+    // Initialize missing balances in one INSERT .. ON CONFLICT DO NOTHING.
+    // The former per-product findOrCreate loop made 36 serial round trips to
+    // Supabase on every dashboard load and blocked the mobile screen for ages.
+    if (products.length) await M.Stock.bulkCreate(products.map(p => ({ productId: p.id, kg: Number(p.weightTotal), reservedKg: 0 })), { ignoreDuplicates: true });
+    const [stocks,displays,stockCounts,sellingPrices,variants,packs,packStocks,packagingMaterials,catalogRecipes,boxRules,manualRows,used,personal,profile] = await Promise.all([
+        M.Stock.findAll(),
+        M.ProductDisplay.findAll({attributes:['productId','description','photoVersion','catalogGroup','sortOrder','catalogVisible',[literal("length(COALESCE(photo,'')) > 0"),'hasPhoto']],raw:true}),
+        M.StockCount.findAll({where:{status:'posted'},attributes:['lines']}),
+        M.SellingPrice.findAll(), M.PackagingVariant.findAll(),
+        M.ProductPack.findAll({where:{active:true},order:[['capacityKg','ASC']]}),
+        M.PackStock.findAll(), M.Material.findAll(), M.Recipe.findAll({where:{active:true}}),
+        M.BoxRule.findAll(), M.LegacyLink.findAll({where:{id:{[Op.like]:'product-manual-cost:%'}}}),
+        M.Production.findAll({where:{status:{[Op.in]:['draft','posted']}},attributes:['productId'],group:['productId']}),
+        user.role==='employee'?require('./workPolicyService').at(user.id,require('./businessDay').today()):Promise.resolve(null),
+        user.role==='employee'?M.WorkProfile.findByPk(user.id):Promise.resolve(null)
+    ]);
     const knownPrices=await require('./materialPriceService').known(packagingMaterials);
-    const boxRules=await M.BoxRule.findAll();
-    const manualRows=await M.LegacyLink.findAll({where:{id:{[Op.like]:'product-manual-cost:%'}}});
     const manualFor=p=>require('./manualCostService').view(manualRows.find(r=>r.id==='product-manual-cost:'+p.id));
     const packView = p => packs.filter(x=>x.productId===p.id).map(raw=>{const x=require('./boxRuleService').effective(raw,boxRules.find(r=>r.boxMaterialId===raw.boxMaterialId));
         const box=packagingMaterials.find(m=>m.id===x.boxMaterialId),stock=packStocks.find(s=>s.packId===x.id),film=selectFilm(x,packagingMaterials);
@@ -57,9 +60,6 @@ async function catalog(user) {
         const salePrice=x.salePrice==null?(fallback==null?null:money(Number(fallback)*Number(x.capacityKg))):Number(x.salePrice);
         return {id:x.id,capacityKg:Number(x.capacityKg),boxMaterialId:x.boxMaterialId,filmMaterialId:film?.id||null,boxName:box?.name||('Коробка '+x.capacityKg+' кг'),filmQtyM:Number(x.filmQtyM||0),salePrice,costPerBox:Number(x.filmQtyM)>0&&!film?null:costPerBox,filmSelectionRequired:Number(x.filmQtyM)>0&&!film,availableBoxes:round(Number(stock?.boxes||0)-Number(stock?.reservedBoxes||0)),boxes:round(stock?.boxes||0),reservedBoxes:round(stock?.reservedBoxes||0),laborPerBox:Number(x.laborPerBox||0),overheadPerBox};
     });
-    const used=await M.Production.findAll({where:{status:{[Op.in]:['draft','posted']}},attributes:['productId'],group:['productId']});
-    const personal=user.role==='employee'?await require('./workPolicyService').at(user.id,require('./businessDay').today()):null;
-    const profile=user.role==='employee'?await M.WorkProfile.findByPk(user.id):null;
     return products.map(p => {
         const packKg=variants.find(v=>v.productId===p.id)?.kgPerPack??null;
         if (user.role === 'employee') {
@@ -526,6 +526,7 @@ module.exports = {
                 if(raw.packId){
                     const pack=required(await M.ProductPack.findByPk(raw.packId,{transaction:t}),'Тип коробки');
                     if(Number(pack.productId)!==Number(product.id))throw ApiError.badRequest('Коробка относится к другому товару');
+                    if(target){const display=await M.ProductDisplay.findByPk(product.id,{transaction:t});if(!display?.catalogVisible)throw ApiError.badRequest('Товар скрыт из каталога клиента');const visible=await require('./tradeFinanceService').visiblePackIds(target.customer.id,target.outlet.id,product.id,date(b.deliveryDate),await M.ProductPack.findAll({where:{productId:product.id,active:true},transaction:t}),t);if(!visible.includes(String(pack.id)))throw ApiError.badRequest('Эта фасовка не назначена клиенту в индивидуальных ценах');}
                     const boxes=num(raw.boxes,'количество коробок');
                     if(Math.abs(boxes-Math.round(boxes))>1e-7)throw ApiError.badRequest('Коробки — целое число');
                     let price=pack.salePrice==null?null:Number(pack.salePrice);
@@ -557,6 +558,13 @@ module.exports = {
             if (user.role !== 'super_admin' && !(user.role === 'representative' && o.userId === user.id && b.status === 'cancelled')) throw ApiError.forbiddenRequest();
             const transitions = { submitted: ['approved', 'cancelled'], approved: ['shipped', 'cancelled'] };
             if (!(transitions[o.status] || []).includes(b.status)) throw ApiError.badRequest('Недопустимое изменение статуса');
+            let shippedAtValue=new Date();
+            if(b.status==='shipped'&&b.shipDate!=null&&b.shipDate!==''){
+                if(user.role!=='super_admin')throw ApiError.forbiddenRequest();
+                const bd=require('./businessDay'),shipDay=bd.date(b.shipDate);
+                if(shipDay>bd.today())throw ApiError.badRequest('Дата отгрузки не может быть в будущем');
+                if(shipDay!==bd.today())shippedAtValue=new Date(shipDay+'T12:00:00+05:00');
+            }
             const lineTotal = l => l.packId ? money(Number(l.boxes) * Number(l.price)) : money(Number(l.kg) * Number(l.price));
             if (b.status === 'approved') {
                 if (!Array.isArray(b.prices) || b.prices.length !== o.lines.length) throw ApiError.badRequest('Укажите цены всех товаров');
@@ -602,13 +610,13 @@ module.exports = {
                         const capacity = Number(product.weight);
                         await product.update({ weightTotal: stock.kg, quantity: Math.floor(Number(stock.kg) / capacity) }, { transaction: t });
                         const [relation] = await BusinessRelation.findOrCreate({ where: { name: o.company, category: 'clients' }, transaction: t });
-                        const income = await Income.create({ businessRelationId: relation.id, productId: product.id, weight: l.packId?Number(l.capacityKg):product.weight, totalWeight: l.kg, quantity: l.packId?Number(l.boxes):round(l.kg / Number(product.weight)), unitPrice: l.price, totalAmount: lineTotal(l), packId:l.packId||null, boxes:l.packId?Number(l.boxes):null, unit:l.packId?'box':'kg', date: new Date() }, { transaction: t });
+                        const income = await Income.create({ businessRelationId: relation.id, productId: product.id, weight: l.packId?Number(l.capacityKg):product.weight, totalWeight: l.kg, quantity: l.packId?Number(l.boxes):round(l.kg / Number(product.weight)), unitPrice: l.price, totalAmount: lineTotal(l), packId:l.packId||null, boxes:l.packId?Number(l.boxes):null, unit:l.packId?'box':'kg', date: shippedAtValue }, { transaction: t });
                         await M.LegacyLink.create({ id: `shipment:${o.id}:${l.productId}:${l.packId || 'kg'}`, data: { incomeId: income.id } }, { transaction: t });
                     }
                 }
                 if(b.status==='shipped')await o.update({lines:shippedLines},{transaction:t});
             }
-            await o.update({status:b.status,...(b.status==='shipped'?{shippedAt:new Date()}:{})},{transaction:t});
+            await o.update({status:b.status,...(b.status==='shipped'?{shippedAt:shippedAtValue}:{})},{transaction:t});
             if(b.status==='shipped')await require('./tradeFinanceService').applyAdvance(o,t);
             if(b.status==='shipped')await require('./dailyPayService').forDate(require('./businessDay').day(o.shippedAt),user,t);
             return o;

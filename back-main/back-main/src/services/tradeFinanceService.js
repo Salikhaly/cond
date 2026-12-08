@@ -165,14 +165,38 @@ async function payReceipt(user,id,b){admin(user);return db.transaction(async t=>
 async function supplier(user,b){admin(user);return M.Supplier.create({name:text(b.name,'название поставщика'),contact:text(b.contact,'контакт',true),phone:text(b.phone,'телефон',true),comment:text(b.comment,'комментарий',true),defaultUnitsPerPack:packSize(b.defaultUnitsPerPack)});}
 async function editSupplier(user,id,b){admin(user);return db.transaction(async t=>{const s=await M.Supplier.findByPk(id,{transaction:t,lock:t.LOCK.UPDATE});if(!s)throw ApiError.notFound('Поставщик не найден');const name=b.name===undefined?s.name:text(b.name,'название');if(name!==s.name&&await M.ReceiptDocument.count({where:{supplier:s.name},transaction:t}))throw ApiError.badRequest('Название поставщика с историей закупок сохраняется. Можно изменить контакты и комментарий');return s.update({name,contact:text(b.contact,'контакт',true),phone:text(b.phone,'телефон',true),comment:text(b.comment,'комментарий',true),defaultUnitsPerPack:b.defaultUnitsPerPack===undefined?s.defaultUnitsPerPack:packSize(b.defaultUnitsPerPack)},{transaction:t});});}
 async function prices(user){admin(user);return M.ClientPrice.findAll({order:[['startsOn','DESC'],['createdAt','DESC'],['revision','DESC']]});}
-async function price(user,b){admin(user);return db.transaction(async t=>{
-    const c=await M.Customer.findByPk(b.customerId,{transaction:t}),p=await Product.findByPk(b.productId,{transaction:t});if(!c||!p)throw ApiError.badRequest('Выберите клиента и товар');
-    if(b.outletId){const o=await M.Outlet.findByPk(b.outletId,{transaction:t});if(!o||o.customerId!==c.id)throw ApiError.badRequest('Магазин другого клиента');}
+async function clientPriceRefs(b,t,source){
+    const find=(rows,id,key='id')=>(rows||[]).find(row=>String(row[key])===String(id));
+    const c=source?find(source.Customer,b.customerId):await M.Customer.findByPk(b.customerId,{transaction:t});
+    const p=source?find(source.products,b.productId):await Product.findByPk(b.productId,{transaction:t});
+    if(!c||!p)throw ApiError.badRequest('Выберите клиента и товар');
+    if(b.outletId){const o=source?find(source.Outlet,b.outletId):await M.Outlet.findByPk(b.outletId,{transaction:t});if(!o||String(o.customerId)!==String(c.id))throw ApiError.badRequest('Магазин другого клиента');}
+    if(b.packId){const pack=source?find(source.ProductPack,b.packId):await M.ProductPack.findByPk(b.packId,{transaction:t});if(!pack||Number(pack.productId)!==Number(p.id)||pack.active===false)throw ApiError.badRequest('Выберите фасовку этого товара');}
+    return {customerId:c.id,productId:p.id};
+}
+async function price(user,b,source){admin(user);return db.transaction(async t=>{
+    const refs=await clientPriceRefs(b,t,source);
     if(!['number','string'].includes(typeof b.price)||String(b.price).trim()==='')throw ApiError.badRequest('Укажите цену');
     const value=Number(b.price);if(value!==0)amount(b.price,'цену');else if(b.price===''||b.price===null||b.price===undefined)throw ApiError.badRequest('Укажите цену');
-    return M.ClientPrice.create({customerId:c.id,outletId:b.outletId||null,productId:p.id,price:value,startsOn:date(b.startsOn),actorId:user.id,actorName:user.name},{transaction:t});
+    return M.ClientPrice.create({...refs,outletId:b.outletId||null,packId:b.packId||null,price:value,priceUnit:'kg',startsOn:date(b.startsOn),actorId:user.id,actorName:user.name},{transaction:t});
 });}
-async function pricingRules(customerId,productId,onDate,t){return M.ClientPrice.findAll({where:{customerId,productId,startsOn:{[Op.lte]:onDate}},raw:true,transaction:t});}
+async function bulkPrice(user,b,source){admin(user);return db.transaction(async t=>{
+    if(!Array.isArray(b.targets)||!b.targets.length||b.targets.length>200)throw ApiError.badRequest('Выберите клиентов или магазины');
+    if(!['number','string'].includes(typeof b.price)||String(b.price).trim()==='')throw ApiError.badRequest('Укажите цену');
+    const value=Number(b.price);if(value!==0)amount(b.price,'цену');
+    const startsOn=date(b.startsOn),seen=new Set(),rows=[];
+    for(const target of b.targets){
+        const customerId=String(target.customerId||''),outletId=target.outletId?String(target.outletId):null,key=outletId?'outlet:'+outletId:'customer:'+customerId;
+        if(!customerId||seen.has(key))continue;seen.add(key);
+        let refs;
+        try{refs=await clientPriceRefs({customerId,productId:b.productId,outletId,packId:b.packId},t,source);}catch(error){if(/Выберите клиента и товар/.test(error.message))throw ApiError.badRequest('Один из выбранных клиентов или товаров не найден');throw error;}
+        rows.push({...refs,outletId,packId:b.packId||null,price:value,priceUnit:'kg',startsOn,actorId:user.id,actorName:user.name});
+    }
+    if(!rows.length)throw ApiError.badRequest('Выберите клиентов или магазины');
+    return M.ClientPrice.bulkCreate(rows,{transaction:t,returning:true});
+});}
+async function pricingRules(customerId,productId,onDate,t){return M.ClientPrice.findAll({where:{customerId,productId,active:true,startsOn:{[Op.lte]:onDate}},raw:true,transaction:t});}
+async function visiblePackIds(customerId,outletId,productId,onDate,packs,t){const rules=await pricingRules(customerId,productId,onDate,t);return require('../domain/catalogPrice').visiblePackIds({rules,productId,customerId,outletId,onDate},packs);}
 async function quote(customerId,outletId,productId,onDate,t){
  const rules=await pricingRules(customerId,productId,onDate,t),standard=await M.SellingPrice.findByPk(productId,{transaction:t});
  return require('../domain/catalogPrice').rateForKg({rules,customerId,outletId,productId,onDate,standardPrice:standard?.price});
@@ -193,4 +217,4 @@ async function applyAdvance(order,t){const d=await readData(t),destination=d.des
 async function applyForParty(key,t){const d=await readData(t);for(const entry of d.entries.filter(e=>e.partyKey===key&&e.direction==='in'&&['trade','opening-credit'].includes(e.kind)&&e.status==='posted').sort((a,b)=>a.date.localeCompare(b.date)||a.id.localeCompare(b.id))){const current=await readData(t),left=money(Number(entry.amount)-current.allocations.filter(a=>a.entryId===entry.id).reduce((n,a)=>n+Number(a.amount),0)),party=summarize(current).clients.find(c=>c.key===key);if(left>.001){const rows=oldest(left,party?.documents||[]);if(rows.length)await allocation(entry,rows,t);}}}
 async function opening(user,b){await require('./authorityService').owner(user);return db.transaction(async t=>{const p=await party(b,t);if(p.direction!=='in')throw ApiError.badRequest('Выберите клиента');await lockParty(p.key,t);const value=amount(b.amount),reason=text(b.reason,'причину');if(b.kind==='credit'){const row=await M.CashEntry.create({kind:'opening-credit',direction:'in',partyKey:p.key,partyName:p.name,amount:value,date:date(b.date),method:'unknown',comment:reason,actorId:user.id,actorName:user.name},{transaction:t});const docs=summarize(await readData(t)).clients.find(c=>c.key===p.key)?.documents||[];await allocation(row,oldest(value,docs),t);return row;}if(b.kind!=='debt')throw ApiError.badRequest('Выберите долг или аванс');const debt=await M.ClientDebt.create({partyKey:p.key,partyName:p.name,total:value,date:date(b.date),reason,actorId:user.id,actorName:user.name},{transaction:t});await applyForParty(p.key,t);return debt;});}
 async function cancelOpening(user,id,b){await require('./authorityService').owner(user);return db.transaction(async t=>{const first=await M.ClientDebt.findByPk(id,{transaction:t});if(!first)throw ApiError.notFound('Долг не найден');await lockParty(first.partyKey,t);const debt=await M.ClientDebt.findByPk(id,{transaction:t,lock:t.LOCK.UPDATE});if(debt.status==='cancelled')throw ApiError.badRequest('Долг уже отменён');await M.CashAllocation.destroy({where:{documentType:'balance',documentId:id},transaction:t});await debt.update({status:'cancelled',cancelReason:text(b.reason,'причину отмены')},{transaction:t});await applyForParty(debt.partyKey,t);return debt;});}
-module.exports={syncSupplierStatuses,cancelOpening,opening,oldest,lockOrderParty,applyAdvance,editSupplier,extras,availableForOrder,visible,payment,allocate,reverse,payReceipt,supplier,prices,price,quote,quotePack,terms,ensureSuppliers,readData,summarize,documentPaid,orderCredits};
+module.exports={syncSupplierStatuses,cancelOpening,opening,oldest,lockOrderParty,applyAdvance,editSupplier,extras,availableForOrder,visible,payment,allocate,reverse,payReceipt,supplier,prices,price,bulkPrice,quote,quotePack,visiblePackIds,terms,ensureSuppliers,readData,summarize,documentPaid,orderCredits};

@@ -1,7 +1,7 @@
 import BackToReport from './BackToReport';
 import LegacyShipmentPicker,{shipmentStatus} from './LegacyShipmentPicker';
 import {boxWord} from './boxWord';
-import {priceForPack} from '../../../../back-main/back-main/src/domain/catalogPrice';
+import {priceForPack,visiblePackIds} from '../../../../back-main/back-main/src/domain/catalogPrice';
 import OrderProductCard from './OrderProductCard';
 import NumericInput from './SafeNumericInput';
 import {groupSalesCatalog} from './salesCatalog';
@@ -22,6 +22,7 @@ const lineQuantity = l => l.packId ? `${fmt(l.boxes)} ${boxWord(l.boxes)}` : `${
 function OrderCard({ order, admin, run, busy, onPrint, onReturn, onPlan, onOpen, full=false, products = [] }) {
     const [prices, setPrices] = useState(order.lines.map(l => l.price ?? ''));
     const [confirm, setConfirm] = useState(null);
+    const [shipDate,setShipDate]=useState(()=>order.deliveryDate&&order.deliveryDate<today()?order.deliveryDate:today());
     const [shipmentPacks,setShipmentPacks]=useState({}),[shipmentUnpack,setShipmentUnpack]=useState({});
     const shipmentReady=!admin||order.status!=='approved'||order.lines.every((line,i)=>line.packId||shipmentStatus(line,products.find(p=>p.id===line.productId),shipmentPacks[i],shipmentUnpack[i]).complete);
     const displayPrices = order.lines.map((l, i) => {
@@ -30,7 +31,7 @@ function OrderCard({ order, admin, run, busy, onPrint, onReturn, onPlan, onOpen,
     });
     const displayTotal = displayPrices.some(price => price === null) ? null : money(order.lines.reduce((sum, line, index) => sum + (line.packId ? Number(line.boxes) * displayPrices[index] : Number(line.kg) * displayPrices[index]), 0));
     const readiness=orderReadiness(order,products),missing=readiness.missing;
-    const submit = status => run(() => api('/orders/' + order.id, status === 'approved' ? { status, prices } : status==='shipped'?{status,shipmentPacks,shipmentUnpack}:{ status }, 'PATCH'), 'Изменения сохранены');
+    const submit = status => run(() => api('/orders/' + order.id, status === 'approved' ? { status, prices } : status==='shipped'?{status,shipmentPacks,shipmentUnpack,...(admin&&shipDate&&shipDate!==today()?{shipDate}:{})}:{ status }, 'PATCH'), 'Изменения сохранены');
     if(!full)return <button className="ux-order-summary" onClick={onOpen}>
         <span><b>{order.destination?.outletName||order.company}</b><small>На {order.deliveryDate} · № {order.id.slice(0,8).toUpperCase()}</small><small>{order._pending?'Ждёт отправки':order.status==='approved'?(shipmentReady?'В резерве · можно отгрузить':'В резерве · выбрать коробки'):order.status==='submitted'?(readiness.unknown?'Уточнить остаток':readiness.ready?'Есть на складе · согласовать':'Нужно изготовить'):order.status==='shipped'?'Отгружено':'Отменено'}</small></span>
         <span><strong>{displayTotal===null?'Цена не указана':moneyFmt(displayTotal)+' ₸'}</strong><small>{orderQuantity(order)}</small></span>
@@ -51,7 +52,7 @@ function OrderCard({ order, admin, run, busy, onPrint, onReturn, onPlan, onOpen,
             {!order._pending && admin && order.status === 'approved' && <button disabled={busy||!shipmentReady} onClick={() => setConfirm('shipped')}>Подтвердить отгрузку</button>}
             {!order._pending && ['submitted', 'approved'].includes(order.status) && <button className="ghost danger" disabled={busy} onClick={() => setConfirm('cancelled')}>Отменить заявку</button>}
         </div>
-        {confirm && <div className="op-order-confirm"><b>{confirm === 'approved' ? 'Согласовать цены и занять коробки в резерв?' : confirm === 'shipped' ? 'Коробки переданы магазину? Подтвердить списание?' : 'Отменить эту заявку?'}</b><p>{order.destination?.outletName || order.company} · {orderQuantity(order)}</p><div className="op-actions"><button disabled={busy||confirm==='shipped'&&!shipmentReady} onClick={() => submit(confirm)}>Подтвердить</button><button className="secondary" onClick={() => setConfirm(null)}>Назад</button></div></div>}
+        {confirm && <div className="op-order-confirm"><b>{confirm === 'approved' ? 'Согласовать цены и занять коробки в резерв?' : confirm === 'shipped' ? 'Коробки переданы магазину? Подтвердить списание?' : 'Отменить эту заявку?'}</b><p>{order.destination?.outletName || order.company} · {orderQuantity(order)}</p>{confirm==='shipped'&&admin&&<><Field label="Дата отгрузки (продажи)" type="date" max={today()} required value={shipDate} onChange={e=>setShipDate(e.target.value)}/>{shipDate&&shipDate<today()&&<p className="op-muted">Продажа будет записана задним числом — {shipDate}. Склад спишется сейчас.</p>}</>}<div className="op-actions"><button disabled={busy||confirm==='shipped'&&(!shipmentReady||!shipDate||shipDate>today())} onClick={() => submit(confirm)}>Подтвердить</button><button className="secondary" onClick={() => setConfirm(null)}>Назад</button></div></div>}
     </article>;
 }
 
@@ -97,7 +98,12 @@ export default function Orders({ data, user, run, busy, onReturn, initialAction,
     const outlets = data.outlets || [];
     const outlet = outlets.find(o => o.id === outletId);
     const customer = (data.customers || []).find(c => c.id === outlet?.customerId);
-    const catalog = (data.products || []).flatMap(product => (product.packs || []).map(pack => ({ ...product, pack })));
+    const catalog = (data.products || []).flatMap(product => {
+        const packs=product.packs||[];
+        if(!outlet)return packs.map(pack=>({...product,pack}));
+        const visible=new Set(visiblePackIds({rules:data.clientPrices||[],productId:product.id,customerId:outlet.customerId,outletId:outlet.id,onDate:deliveryDate},packs));
+        return packs.filter(pack=>visible.has(String(pack.id))&&product.catalogVisible===true).map(pack=>({...product,pack}));
+    });
     const priceFor=item=>priceForPack({rules:data.clientPrices||[],productId:item.id,pack:item.pack,customerId:outlet?.customerId,outletId:outlet?.id,onDate:deliveryDate,standardPrice:item.salePrice});
     catalog.forEach(item => { item.price = priceFor(item); });
     const lines = Object.entries(cart).filter(([, boxes]) => Number(boxes) > 0).map(([packId, boxes]) => {

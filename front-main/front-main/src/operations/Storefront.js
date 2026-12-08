@@ -5,7 +5,7 @@ import {operationId} from './usePendingAction';
 import './storefront.css';
 const money=n=>new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).format(Number(n||0)),today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Qyzylorda',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 async function request(token,path,{body,id,signal}={}){
- let response;try{response=await fetch('/api/storefront'+path,{method:body?'POST':'GET',credentials:'omit',cache:'no-store',signal:signal||AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json','X-Operation-Id':id}:{})},...(body?{body:JSON.stringify(body)}:{})});}catch(e){if(e.name==='AbortError')throw e;const error=Error('Нет связи. Корзина остаётся на этом телефоне.');error.network=true;throw error;}
+ let response;try{response=await fetch('/api/storefront'+path,{method:body?'POST':'GET',credentials:'omit',cache:'no-store',signal:signal||AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json','X-Operation-Id':id}:{})},...(body?{body:JSON.stringify(body)}:{})});}catch(e){if(e.name==='AbortError')throw e;const error=Error('Нет связи с сервером. Подключитесь к интернету и повторите.');error.network=true;throw error;}
  let value;try{value=await response.json();}catch{const error=Error('Сервер не подтвердил заявку. Проверьте сохранение.');error.network=true;throw error;}
  if(!response.ok){const error=Error(value.message||'Не удалось выполнить действие');error.status=response.status;error.network=response.status>=500;throw error;}return value;
 }
@@ -20,13 +20,10 @@ function StoreProduct({product,cart,change,token,disabled}){
 }
 export default function Storefront({token}){
  const scroller=useRef(null),catalogPosition=useRef(0);
- const storageKey='cond.storefront.cart.v1:'+token.slice(-16),initial=useRef(null);
- if(initial.current===null){try{initial.current=JSON.parse(sessionStorage.getItem(storageKey))||{};}catch{initial.current={};}}
- const [cart,setCart]=useState(initial.current.cart||{}),[date,setDate]=useState(initial.current.date>=today()?initial.current.date:today()),[note,setNote]=useState(initial.current.note||''),[pending,setPending]=useState(initial.current.pending||null),[done,setDone]=useState(initial.current.done||null);
- const [catalog,setCatalog]=useState(null),[products,setProducts]=useState([]),[known,setKnown]=useState({}),[missing,setMissing]=useState([]),[query,setQuery]=useState(''),[group,setGroup]=useState(''),[offset,setOffset]=useState(0),[view,setView]=useState(initial.current.view==='cart'||pending?'cart':'catalog'),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState(''),[stored,setStored]=useState(true),[refresh,setRefresh]=useState(0),[fatal,setFatal]=useState(false);
+ const [cart,setCart]=useState({}),[date,setDate]=useState(today()),[note,setNote]=useState(''),[pending,setPending]=useState(null),[done,setDone]=useState(null);
+ const [catalog,setCatalog]=useState(null),[products,setProducts]=useState([]),[known,setKnown]=useState({}),[missing,setMissing]=useState([]),[query,setQuery]=useState(''),[group,setGroup]=useState(''),[offset,setOffset]=useState(0),[view,setView]=useState('catalog'),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState(''),[refresh,setRefresh]=useState(0),[fatal,setFatal]=useState(false);
  const cartKeys=Object.keys(cart).sort().join(',');
  useEffect(()=>{scroller.current?.scrollTo({top:view==='catalog'?catalogPosition.current:0});},[view]);
- useEffect(()=>{try{sessionStorage.setItem(storageKey,JSON.stringify({cart,date,note,pending,done,view}));setStored(true);}catch{setStored(false);}},[cart,date,note,pending,done,view,storageKey]);
  useEffect(()=>{
   if(!/^[A-Za-z0-9_-]{64}$/.test(token)){setError('Ссылка недействительна. Попросите представителя прислать новую.');setFatal(true);setLoading(false);return;}
   let active=true;const abort=new AbortController();setLoading(true);
@@ -39,14 +36,13 @@ export default function Storefront({token}){
  const submit=async()=>{
   if(busy||(!pending&&(!valid||loading)))return;setBusy(true);setError('');
   const operation=pending||{id:operationId(),body:{deliveryDate:date,note,lines:lines.map(l=>({packId:l.packId,boxes:Number(l.boxes),quotedPrice:l.pack.price}))}};
-  try{sessionStorage.setItem(storageKey,JSON.stringify({cart,date,note,pending:operation}));setStored(true);}catch{setStored(false);setError('Не удалось сохранить номер заявки на телефоне. Освободите память и повторите.');setBusy(false);return;}
   setPending(operation);
   try{const result=await request(token,'/orders',{body:operation.body,id:operation.id});setDone(result);setCart({});setNote('');setPending(null);}
   catch(e){setError(e.message);if(!e.network){setPending(null);if(e.status===409)setRefresh(n=>n+1);if(e.status===401)setFatal(true);}}
   finally{setBusy(false);}
  };
  return <div className="cond-store" ref={scroller}><header className="store-header"><div className="store-brand">cond<span>.</span></div><div><strong>{catalog?.shop.name||'Каталог магазина'}</strong>{catalog?.shop.address&&<small>{catalog.shop.address}</small>}</div></header><main>
- {error&&<div className="store-error" role="alert">{error}{!fatal&&<button onClick={()=>{setError('');setRefresh(n=>n+1);}}>Обновить</button>}</div>}{!stored&&<p className="store-error">Черновик не сохранился на телефоне. Не закрывайте страницу.</p>}
+ {error&&<div className="store-error" role="alert">{error}{!fatal&&<button onClick={()=>{setError('');setRefresh(n=>n+1);}}>Обновить</button>}</div>}
  {fatal?<section className="store-message"><h1>Каталог недоступен</h1><p>Свяжитесь с представителем, чтобы получить действующую ссылку.</p></section>:done?<section className="store-message" role="status"><div className="store-success">✓</div><h1>Заявка отправлена</h1><p>№ {done.number}</p><strong>{done.priceComplete?money(done.total)+' ₸':'Сумма уточняется'}</strong><p>Дату поставки подтвердит администратор.</p><button onClick={()=>{setDone(null);catalogPosition.current=0;setView('catalog');setRefresh(n=>n+1);}}>Новый заказ</button></section>:view==='cart'?<>
  <button className="store-back" disabled={Boolean(pending)||busy} onClick={()=>setView('catalog')}>← К товарам</button><h1>Ваш заказ</h1>{pending&&<p className="store-waiting">Заявка ожидает подтверждения сервера. Повторная отправка использует прежний номер.</p>}
  {!lines.length&&!pending&&<p className="store-empty">Выберите товары в каталоге.</p>}{lines.map(l=><article className="store-cart-row" key={l.packId}><div><h2>{l.product?.name||'Товар недоступен'}</h2><p>{l.pack?money(l.pack.capacityKg)+' кг · '+(l.pack.price===null?'Цена согласуется':money(l.pack.price)+' ₸ за коробку'):'Проверяем товар'}</p>{missing.includes(l.packId)&&<p className="store-error">Товар больше недоступен — уберите его из заказа.</p>}</div><label><span>Коробок</span><NumericInput aria-label={'Коробок: '+(l.product?.name||'товар')} type="number" min="1" max="10000" step="1" disabled={busy||Boolean(pending)} value={l.boxes} onChange={e=>change(l.packId,e.target.value)}/></label><strong>{l.pack?.price===null||!l.pack?'Уточняется':money(l.pack.price*Number(l.boxes))+' ₸'}</strong><button className="store-remove" disabled={busy||Boolean(pending)} onClick={()=>change(l.packId,0)}>Убрать</button></article>)}

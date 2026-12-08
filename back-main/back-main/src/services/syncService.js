@@ -125,25 +125,55 @@ async function receive(req) {
         return { sourceId: b.sourceId, version: String(b.version), checksum: b.checksum, accepted: true };
     });
 }
+async function cloudContext(user) {
+    const replica=await S.Replica.findByPk('primary');
+    if(!replica?.payload)throw ApiError.badRequest('Локальный сервер ещё не отправил данные');
+    const d=replica.payload,sourceUser=(d.users||[]).find(u=>u.email===user.email);
+    if(!sourceUser||sourceUser.role!==user.role)throw ApiError.forbiddenRequest('Аккаунт не связан с локальной базой');
+    if(d.Access?.find(a=>a.userId===sourceUser.id)?.disabled)throw ApiError.forbiddenRequest('Доступ к аккаунту закрыт администратором');
+    return {replica,d,sourceUser};
+}
+async function scopedClientPrices(user,d,customers,outlets){
+    const visible=p=>user.role==='super_admin'||customers.some(c=>String(c.id)===String(p.customerId))&&(!p.outletId||outlets.some(o=>String(o.id)===String(p.outletId)));
+    const snapshot=(d.ClientPrice||[]).filter(visible);
+    if(user.role==='employee')return [];
+    const where=user.role==='super_admin'?{}:{customerId:customers.map(c=>c.id),[Op.or]:[{outletId:null},{outletId:outlets.map(o=>o.id)}]};
+    const live=await M.ClientPrice.findAll({where,raw:true});
+    const byId=new Map(snapshot.map(row=>[String(row.id),row]));
+    for(const row of live)byId.set(String(row.id),row);
+    return [...byId.values()].sort((a,b)=>String(b.startsOn).localeCompare(String(a.startsOn))||String(b.createdAt||'').localeCompare(String(a.createdAt||''))||Number(b.revision||0)-Number(a.revision||0));
+}
+async function clientPrices(user){
+    if(user.role!=='super_admin')throw ApiError.forbiddenRequest('Только администратор');
+    const {d}=await cloudContext(user);
+    return scopedClientPrices(user,d,[],[]);
+}
+async function price(user,b){
+    if(user.role!=='super_admin')throw ApiError.forbiddenRequest('Только администратор');
+    const {d}=await cloudContext(user);
+    return require('./tradeFinanceService').price(user,b,d);
+}
+async function bulkPrice(user,b){
+    if(user.role!=='super_admin')throw ApiError.forbiddenRequest('Только администратор');
+    const {d}=await cloudContext(user);
+    return require('./tradeFinanceService').bulkPrice(user,b,d);
+}
 async function dashboard(user) {
-    const replica = await S.Replica.findByPk('primary');
-    if (!replica.payload) throw ApiError.badRequest('Локальный сервер ещё не отправил данные');
-    const d = replica.payload;
-    const sourceUser = d.users.find(u => u.email === user.email);
-    if (!sourceUser || sourceUser.role !== user.role) throw ApiError.forbiddenRequest('Аккаунт не связан с локальной базой');
-    if (d.Access?.find(a => a.userId === sourceUser.id)?.disabled) throw ApiError.forbiddenRequest('Доступ к аккаунту закрыт администратором');
+    const {replica,d,sourceUser}=await cloudContext(user);
+    const packRows=(d.ProductPack||[]).filter(pack=>pack.active!==false),packStocks=d.PackStock||[],materials=d.Material||[];
     const products = d.products.filter(p => p.is_active).map(p => {
         if (user.role === 'employee') {const policy=(d.WorkPolicy||[]).filter(r=>r.userId===sourceUser.id&&r.startsOn<=require('./businessDay').today()).sort((a,b)=>b.startsOn.localeCompare(a.startsOn))[0],profile=(d.WorkProfile||[]).find(x=>x.userId===sourceUser.id),pack=(d.PackagingVariant||[]).find(v=>v.productId===p.id),rate=policy?.pieceRates?.find(r=>r.productId===p.id),piece=!policy||['piece','monthly_piece','shift_piece'].includes(policy.mode),perKg=rate?Number(rate.rate)/(rate.unit==='pack'?Number(pack?.kgPerPack):1):profile?.individualRate!=null?Number(profile.individualRate):pack?Number(pack.laborPerPack)/Number(pack.kgPerPack):Number(p.priceForEmployee);return {id:p.id,name:p.name,weight:p.weight,packKg:pack?.kgPerPack??null,wageMode:policy?.mode||'piece',payRateForKg:piece?perKg:null,payPerPack:piece&&pack?perKg*Number(pack.kgPerPack):null};}
         const s = d.Stock.find(s => s.productId === p.id);
         const card=(d.ProductDisplay||[]).find(c=>c.productId===p.id);
-        const common = {packKg:(d.PackagingVariant||[]).find(v=>v.productId===p.id)?.kgPerPack??null,salePrice:(d.SellingPrice||[]).find(x=>x.productId===p.id)?.price??null, id: p.id, name: p.name, weight: p.weight, photo:card?.photo||'',description:card?.description||'',image:p.image||'',availableKg: Number(s?.kg || 0) - Number(s?.reservedKg || 0) };
+        const packs=packRows.filter(pack=>pack.productId===p.id).map(pack=>{const stock=packStocks.find(row=>row.packId===pack.id),box=materials.find(row=>row.id===pack.boxMaterialId);return {id:pack.id,capacityKg:Number(pack.capacityKg),boxName:box?.name||('Коробка '+pack.capacityKg+' кг'),salePrice:pack.salePrice==null?null:Number(pack.salePrice),availableBoxes:Number(stock?.boxes||0)-Number(stock?.reservedBoxes||0),boxes:Number(stock?.boxes||0),reservedBoxes:Number(stock?.reservedBoxes||0)};});
+        const common = {packs,packKg:(d.PackagingVariant||[]).find(v=>v.productId===p.id)?.kgPerPack??null,salePrice:(d.SellingPrice||[]).find(x=>x.productId===p.id)?.price??null,catalogVisible:card?.catalogVisible===true, id: p.id, name: p.name, weight: p.weight, photo:card?.photo||'',description:card?.description||'',image:p.image||'',availableKg: Number(s?.kg || 0) - Number(s?.reservedKg || 0) };
         return user.role === 'representative' ? common : { ...common,...require('./manualCostService').view((d.LegacyLink||[]).find(r=>r.id==='product-manual-cost:'+p.id),d.manualCostDefault===true),wageRateLocked:d.Production.some(r=>r.productId===p.id&&['draft','posted'].includes(r.status)), packLaborPerPack:(d.PackagingVariant||[]).find(v=>v.productId===p.id)?.laborPerPack??null,kg: s?.kg, reservedKg: s?.reservedKg, priceForEmployee: p.priceForEmployee };
     });
     const own = row => user.role === 'super_admin' || row.userId === sourceUser.id;
     const base = { payrollPaymentInfo:(d.PayrollPaymentInfo||[]).filter(i=>user.role==='super_admin'||(d.Payment||[]).some(p=>p.id===i.paymentId&&p.workerId===sourceUser.id)),products, orders: d.Order.filter(own), sync: { mode: 'cloud', readOnly: true, receivedAt: replica.receivedAt } };
     const outlets=(d.Outlet||[]).filter(o=>o.active&&(user.role==='super_admin'||o.representativeId===sourceUser.id));
     const customers=(d.Customer||[]).filter(c=>user.role==='super_admin'||outlets.some(o=>o.customerId===c.id));
-    if(user.role!=='employee')base.clientPrices=(d.ClientPrice||[]).filter(p=>user.role==='super_admin'||customers.some(c=>c.id===p.customerId)&&(!p.outletId||outlets.some(o=>o.id===p.outletId)));
+    if(user.role!=='employee')base.clientPrices=await scopedClientPrices(user,d,customers,outlets);
     base.orders=base.orders.map(o=>({...o,destination:(d.Destination||[]).find(x=>x.orderId===o.id)||null}));
     if(user.role!=='employee')base.returns=(d.GoodsReturn||[]).filter(r=>user.role==='super_admin'||base.orders.some(o=>o.id===r.orderId)).map(r=>{const settlements=(d.ReturnSettlement||[]).filter(s=>s.returnId===r.id);return {...r,dispositions:(d.ReturnDisposition||[]).filter(a=>a.returnId===r.id),settlements:settlements.map(s=>({...s,reference:user.role==='super_admin'?s.reference:undefined,uses:(d.CreditUse||[]).filter(c=>c.settlementId===s.id).map(c=>({...c,reference:user.role==='super_admin'?c.reference:undefined}))})),events:(d.ReturnEvent||[]).filter(e=>e.returnId===r.id).map(e=>user.role==='super_admin'?e:{id:e.id,action:e.action,actorName:e.actorName,createdAt:e.createdAt})}});
     const staffWhere=r=>user.role==='super_admin'||r.userId===sourceUser.id;
@@ -172,4 +202,4 @@ function startAutomatic() {
     const run = () => { if (process.env.SYNC_CLOUD_URL && process.env.SYNC_SHARED_KEY) sendAll({ role: 'super_admin' }).catch(() => {}); };
     const timer = setInterval(run, 30000); timer.unref(); run();
 }
-module.exports = { initialise, cloud, status, sendAll, receive, dashboard, tradeFinance, startAutomatic };
+module.exports = { initialise, cloud, status, sendAll, receive, dashboard, tradeFinance, clientPrices, price, bulkPrice, startAutomatic };

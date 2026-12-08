@@ -1,12 +1,13 @@
 {
   "version": 2,
   "framework": null,
+  "regions": ["syd1"],
   "installCommand": "npm install --omit=dev --no-audit --no-fund && npm --prefix front-main/front-main install --include=dev --no-audit --no-fund",
   "buildCommand": "npm run vercel-build",
   "outputDirectory": "public",
   "functions": {
     "api/index.js": {
-      "maxDuration": 60,
+      "maxDuration": 300,
       "includeFiles": "back-main/back-main/src/**"
     }
   },

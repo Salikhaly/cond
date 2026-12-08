@@ -16,6 +16,7 @@ function check(value, label) { assert.ok(value, label); count++; console.log('PA
 async function start(database, port, role) {
     let logs = '';
     const child = spawn(process.execPath, ['src/index.js'], { windowsHide: true, env: { ...process.env, DB_NAME: database, PORT: String(port), HOST: '127.0.0.1', LOCAL_DEMO: 'true', SYNC_ROLE: role, SYNC_CLOUD_URL: 'http://127.0.0.1:3004', SYNC_ALLOW_LOCAL_HTTP: 'true', SYNC_AUTO: 'false', SYNC_SHARED_KEY: key }, stdio: ['ignore', 'pipe', 'pipe'] });
+    child.testLogs=()=>logs;
     children.add(child);
     child.stdout.on('data', b => { logs = (logs + b).slice(-5000); }); child.stderr.on('data', b => { logs = (logs + b).slice(-5000); });
     for (let i = 0; i < 100; i++) { try { if ((await fetch(`http://127.0.0.1:${port}/api/health`)).ok) return child; } catch {} await new Promise(r => setTimeout(r, 100)); }
@@ -37,10 +38,16 @@ async function main() {
     for (const name of names) await db.query(`CREATE DATABASE "${name}"`);
     let source = await start(names[0], 3003, 'local');
     let admin = await login(3003, 'admin');
+    const firm=await login(3003,'firm');
     const workerToken=await login(3003,'worker'),initial=await call(3003,'/operations/dashboard',admin);
     const output=await call(3003,'/operations/productions',workerToken,{productId:initial.products[0].id,kg:1,date:today});
     await call(3003,'/operations/productions/'+output.id+'/post',admin,{});
     const before = await call(3003, '/operations/dashboard', admin);
+    const representative=await call(3003,'/operations/me',firm);
+    const priceOutlet=await call(3003,'/operations/outlets',admin,{customerName:'Проверка цен '+stamp,debtScope:'company',name:'Тестовая точка',address:'Тестовый адрес',representativeId:representative.id});
+    const priceOutlet2=await call(3003,'/operations/outlets',admin,{customerName:'Проверка цен 2 '+stamp,debtScope:'company',name:'Тестовая точка 2',address:'Тестовый адрес 2',representativeId:representative.id});
+    const unrelatedOutlet=await call(3003,'/operations/outlets',admin,{customerName:'Без индивидуальной цены '+stamp,debtScope:'company',name:'Посторонняя точка',address:'Тестовый адрес 3',representativeId:representative.id});
+    const sourcePrice=await call(3003,'/operations/client-prices',admin,{customerId:priceOutlet.customerId,productId:before.products[0].id,price:310,startsOn:today});
     const material = before.materials[0];
     const financedReceipt=await call(3003, '/operations/receipts', admin, { materialId: material.id, quantity: 2, unitCost: 10, date: today });
     await call(3003,'/operations/receipts/'+financedReceipt.id+'/pay',admin,{amount:6,method:'kaspi',date:today});
@@ -70,6 +77,13 @@ async function main() {
     await call(3003, '/operations/sync/send', admin, {});
     check((await call(3003, '/operations/sync/status', admin)).pending === 0, 'Confirmed upload acknowledges queued changes');
     const copy = await call(3004, '/operations/dashboard', ca);
+    check(copy.clientPrices.some(p=>p.id===sourcePrice.id),'Cloud dashboard includes prices from the latest local snapshot');
+    const cloudPrices=await call(3004,'/operations/client-prices/bulk',ca,{productId:before.products[0].id,price:420,startsOn:today,targets:[{customerId:priceOutlet.customerId},{customerId:priceOutlet2.customerId}]});
+    const cloudPrice=cloudPrices[0];
+    const cloudHistory=await call(3004,'/operations/client-prices',ca);
+    check(cloudPrices.length===2&&cloudHistory.some(p=>p.id===cloudPrices[0].id)&&cloudHistory.some(p=>p.id===cloudPrices[1].id)&&(await call(3004,'/operations/dashboard',ca)).clientPrices.some(p=>p.id===cloudPrice.id),'Bulk prices for several customers appear immediately in history and dashboard');
+    const {rateForKg}=require('../src/domain/catalogPrice');
+    check(rateForKg({rules:cloudPrices,customerId:priceOutlet.customerId,productId:before.products[0].id,onDate:today,standardPrice:1000})===420&&rateForKg({rules:cloudPrices,customerId:priceOutlet2.customerId,productId:before.products[0].id,onDate:today,standardPrice:1000})===420&&rateForKg({rules:cloudPrices,customerId:unrelatedOutlet.customerId,productId:before.products[0].id,onDate:today,standardPrice:1000})===1000,'Individual bulk prices apply only to selected customers and do not change other customers');
     const copiedMixed=copy.materials.find(m=>m.id===mixedMaterial.id);check(copiedMixed.costComplete===false&&Number(copiedMixed.quantity)===13&&Number(copiedMixed.unitCost)>0,'Cloud copy preserves partial valuation with a positive weighted cost');
     check(Number(copy.materials.find(m => m.id === material.id).quantity) === Number(material.quantity) + 2, 'Received copy contains current stock from source database');
     check(copy.receiptCorrections.some(c=>c.receiptId===correctedReceipt.id&&Number(c.totalDelta)===100)&&copy.boxRules.some(r=>Number(r.capacityKg)===3),'Cloud copy exposes correction history and shared packaging rules');
@@ -95,9 +109,12 @@ async function main() {
     check(financeCopy.suppliers.some(s=>s.name==='Поставщик исправленного прихода'&&s.debt===250&&s.purchases===300),'Cloud financial report applies receipt correction to supplier balance');
     await call(3004,'/operations/trade-finance',cf,undefined,403);
     check(true,'Representative cannot read cloud financial ledger');
+    const laterSourcePrice=await call(3003,'/operations/client-prices',admin,{customerId:priceOutlet.customerId,productId:before.products[0].id,price:350,startsOn:today});
     await call(3003, '/operations/receipts', admin, { materialId: material.id, quantity: 1, unitCost: 10, date: today });
     await call(3003, '/operations/sync/send', admin, {});
     check(Number((await call(3004, '/operations/dashboard', ca)).materials.find(m => m.id === material.id).quantity) === Number(material.quantity) + 3, 'Next upload advances copy and cannot be overwritten by an old batch');
+    const mergedPrices=(await call(3004,'/operations/dashboard',ca)).clientPrices;
+    check(mergedPrices.some(p=>p.id===cloudPrice.id)&&mergedPrices.some(p=>p.id===laterSourcePrice.id),'Next local sync keeps cloud-edited prices and adds newer local price history');
     await call(3004, '/sync/receive', key, body, 400);
     const dumped = JSON.stringify((await sql.query('SELECT payload FROM sync_batches ORDER BY id DESC LIMIT 1')).rows[0].payload);
     check(!dumped.includes('Private test mother')&&!dumped.includes('+70009990000')&&!dumped.includes('StaffContact'),'Private family contacts excluded from uploaded copy');
@@ -106,7 +123,7 @@ async function main() {
     await sql.end(); sql = null;
     console.log(`\n${count} sync checks passed in two isolated local databases`);
 }
-main().catch(e => { console.error(e); process.exitCode = 1; }).finally(async () => {
+main().catch(e => { console.error(e); for(const child of children)console.error(child.testLogs?.()); process.exitCode = 1; }).finally(async () => {
     for (const child of [...children]) await stop(child);
     if (sql) await sql.end();
     for (const name of names) await db.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);

@@ -19,7 +19,7 @@ execFileSync(process.execPath, [webpack, '--mode', 'production', '--output-path'
     stdio: 'inherit'
 });
 
-for (const required of ['index.html', 'manifest.webmanifest', 'sw.js']) {
+for (const required of ['index.html', 'manifest.webmanifest']) {
     if (!fs.existsSync(path.join(output, required))) {
         throw new Error('Public build is missing ' + required);
     }
