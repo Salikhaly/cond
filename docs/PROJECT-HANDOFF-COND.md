@@ -313,7 +313,7 @@ React SPA (Webpack)
 Express API (Node.js)
       │ Sequelize
       ▼
-PostgreSQL (Neon)
+PostgreSQL (Supabase)
       │
       ├── публичное демо (publicDemo.js)
       ├── миграции (upgradeOperations.js)
@@ -871,7 +871,7 @@ Vercel
 
 Стек:
 - frontend: React 18 + Webpack 5, папка front-main/front-main;
-- backend: Express + Sequelize + PostgreSQL/Neon, папка back-main/back-main;
+- backend: Express + Sequelize + PostgreSQL/Supabase, папка back-main/back-main;
 - деплой: Vercel, api/index.js, vercel.json.
 
 Главная бизнес-логика:
